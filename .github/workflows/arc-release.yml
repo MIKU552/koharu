@@ -270,7 +270,7 @@ jobs:
           git push origin "$snapshot:refs/tags/$RELEASE_TAG"
           if ! draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft); then
             gh release create "$RELEASE_TAG" --draft --verify-tag \
-              --title "Koharu Arc ${RELEASE_TAG#v}" --notes-file "$RUNNER_TEMP/arc-release-notes.md"
+              --title "Koharu Arc ${RELEASE_TAG#v}"
           elif [[ "$draft" != true ]]; then
             echo "Release $RELEASE_TAG is already published."
             exit 0
@@ -278,4 +278,4 @@ jobs:
 
           gh release upload "$RELEASE_TAG" --clobber \
             "$RUNNER_TEMP"/installer/{Koharu-Arc-Setup.exe,Koharu-Arc-Setup.exe.sig,latest.json}
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          gh release edit "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/arc-release-notes.md" --draft=false --latest
