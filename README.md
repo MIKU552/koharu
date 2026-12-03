@@ -1,24 +1,16 @@
-<h1 align="center">Koharu</h1>
+<h1 align="center">Koharu Arc</h1>
 
-<p align="center">ML-powered manga translator, written in <b>Rust</b>.</p>
-
-<p align="center">
-<a href="https://github.com/koharu-rs/koharu/releases/latest" target="_blank"><img alt="GitHub Downloads (all assets, all releases)" src="https://img.shields.io/github/downloads/koharu-rs/koharu/total?style=for-the-badge&link=https%3A%2F%2Fgithub.com%2Fkoharu-rs%2Fkoharu%2Freleases%2Flatest"></a>
-</p>
+<p align="center">Local manga translation for Intel Arc on Windows x64.</p>
 
 <p align="center">
-<a href="https://trendshift.io/repositories/20649" target="_blank"><img src="https://trendshift.io/api/badge/repositories/20649" alt="koharu-rs%2Fkoharu | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
-</p>
-
-<p align="center">
-<a href="https://koharu.rs/installation" target="_blank">Getting Started</a> · <a href="https://koharu.rs/" target="_blank">Docs</a> · <a href="https://github.com/koharu-rs/koharu/issues" target="_blank">Bug reports</a> · <a href="https://discord.gg/mHvHkxGnUY" target="_blank">Discord</a>
+<a href="https://github.com/MIKU552/koharu/releases">Arc Releases</a> · <a href="#installation">Install Koharu Arc</a> · <a href="https://koharu.rs/">Upstream docs</a>
 </p>
 
 <p align="center">
 <a href="https://koharu.rs/ja" target="_blank">日本語</a> | <a href="https://koharu.rs/zh" target="_blank">简体中文</a>
 </p>
 
-Koharu introduces a local-first workflow for manga translation, utilizing the power of ML to automate the process. It combines the capabilities of object detection, OCR, inpainting, and LLMs to create a seamless translation experience.
+Koharu Arc is a fork of [Koharu](https://github.com/koharu-rs/koharu) that adds Intel Arc acceleration for local manga translation. Koharu combines object detection, OCR, inpainting, and LLMs in a local-first workflow.
 
 > [!NOTE]
 > Koharu runs its vision models and LLMs **locally** on your machine to keep your data private and secure.
@@ -28,7 +20,7 @@ Koharu introduces a local-first workflow for manga translation, utilizing the po
 ![screenshot](packages/docs/screenshot.png)
 
 > [!NOTE]
-> Join our [Discord server](https://discord.gg/mHvHkxGnUY) for support and discussion.
+> The [upstream Koharu Discord](https://discord.gg/mHvHkxGnUY) hosts support and discussion for the original project.
 
 ## Features
 
@@ -46,7 +38,11 @@ Koharu introduces a local-first workflow for manga translation, utilizing the po
 
 ## Hardware Acceleration
 
-Koharu supports CUDA on Windows and Linux, ROCm / HIP on x86-64 Windows and Linux, Metal on Apple silicon, and Vulkan on Windows and Linux out of the box. See [Runtime and hardware requirements](https://koharu.rs/hardware) for model-specific guidance.
+Upstream Koharu supports CUDA, ROCm / HIP, Metal, and Vulkan. See the upstream [runtime and hardware requirements](https://koharu.rs/hardware) for model-specific guidance.
+
+### Intel Arc on Windows x64
+
+With the [XPU runtime set up](crates/koharu-runtime/README.md#1-the-device), Koharu Arc uses LibTorch XPU for detection, OCR, and LaMa on a single Intel GPU visible to both XPU and Vulkan. Local GGUF translation and diffusion inpainting use Vulkan on the same GPU.
 
 ### CUDA
 
@@ -130,25 +126,9 @@ Ollama and LM Studio, at their local addresses or a base URL you set, and one Op
 
 ## Installation
 
-Download release builds from the [releases page](https://github.com/koharu-rs/koharu/releases/latest). [Installation requirements and first launch](https://koharu.rs/installation) vary by operating system.
+Koharu Arc is packaged for Windows x64. Download `Koharu-Arc-Setup.exe` from [Arc Releases](https://github.com/MIKU552/koharu/releases), then follow the [XPU runtime setup](crates/koharu-runtime/README.md#1-the-device) to enable Intel GPU acceleration.
 
-Builds are available for Windows (x64), macOS (Apple silicon), and Linux (x86-64 and ARM64).
-
-### WinGet
-
-Install on Windows with [winget](https://learn.microsoft.com/en-us/windows/package-manager/winget/):
-
-```bash
-winget install --id mayocream.koharu
-```
-
-### Homebrew
-
-Install on macOS with [Homebrew](https://brew.sh/):
-
-```bash
-brew install --cask koharu
-```
+Koharu Arc checks this fork's Releases for signed updates. The WinGet package `mayocream.koharu`, macOS builds, and Linux builds are distributed by [upstream Koharu](https://koharu.rs/installation).
 
 ## Troubleshooting
 

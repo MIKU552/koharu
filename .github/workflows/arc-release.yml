@@ -4,11 +4,6 @@ on:
   schedule:
     - cron: '17,47 * * * *'
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish the Windows installer to GitHub Releases
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -25,14 +20,12 @@ jobs:
   prepare:
     if: >-
       github.repository == 'MIKU552/koharu' &&
-      github.ref_name == github.event.repository.default_branch &&
-      (github.event_name != 'schedule' || vars.ARC_AUTO_RELEASE == 'true')
+      github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     outputs:
       needed: ${{ steps.source.outputs.needed }}
       tag: ${{ steps.source.outputs.tag }}
       upstream_tag: ${{ steps.source.outputs.upstream_tag }}
-      upstream_commit: ${{ steps.source.outputs.upstream_commit }}
       llvm: ${{ steps.source.outputs.llvm }}
       updater_public_key: ${{ steps.source.outputs.updater_public_key }}
     steps:
@@ -46,7 +39,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
           ARC_UPDATER_PUBLIC_KEY: ${{ vars.ARC_UPDATER_PUBLIC_KEY }}
         run: |
           set -euo pipefail
@@ -56,7 +48,7 @@ jobs:
           tag="${upstream_tag}-arc.$ARC_REVISION"
           published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
             --jq '.[] | select(.draft == false) | .tag_name')
-          if [[ "$PUBLISH" == true && $'\n'"$published"$'\n' == *$'\n'"$tag"$'\n'* ]]; then
+          if [[ $'\n'"$published"$'\n' == *$'\n'"$tag"$'\n'* ]]; then
             echo "needed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -125,7 +117,6 @@ jobs:
             echo "needed=true"
             echo "tag=$tag"
             echo "upstream_tag=$upstream_tag"
-            echo "upstream_commit=$upstream_commit"
             echo "llvm=$llvm"
             echo "updater_public_key=$ARC_UPDATER_PUBLIC_KEY"
           } >> "$GITHUB_OUTPUT"
@@ -178,7 +169,6 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       UPSTREAM_TAG: ${{ needs.prepare.outputs.upstream_tag }}
-      UPSTREAM_COMMIT: ${{ needs.prepare.outputs.upstream_commit }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -219,7 +209,11 @@ jobs:
         working-directory: ${{ runner.temp }}/installer
         env:
           ARC_UPDATER_PUBLIC_KEY: ${{ needs.prepare.outputs.updater_public_key }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          gh api "repos/$UPSTREAM/releases/tags/$UPSTREAM_TAG" --jq '.body // ""' \
+            > "$RUNNER_TEMP/upstream-release-notes.md"
           python3 - <<'PY'
           import base64
           import json
@@ -244,16 +238,14 @@ jobs:
               raise SystemExit("Signature version does not match the release")
           repo = os.environ["GITHUB_REPOSITORY"]
           tag = os.environ["RELEASE_TAG"]
-          upstream = os.environ["UPSTREAM"]
-          upstream_tag = os.environ["UPSTREAM_TAG"]
-          commit = os.environ["UPSTREAM_COMMIT"]
-          notes = (
-              f"[Upstream release {upstream_tag}](https://github.com/{upstream}/releases/tag/{upstream_tag})\n\n"
-              f"Upstream commit `{commit}`\n\n"
-              "Windows x64 installer. Arc acceleration uses the [local XPU runtime setup]"
+          release_dir = Path(os.environ["RUNNER_TEMP"])
+          upstream_notes = (release_dir / "upstream-release-notes.md").read_text(encoding="utf-8").rstrip()
+          arc_note = (
+              "This Windows x64 build adds Intel Arc acceleration with the [XPU runtime setup]"
               f"(https://github.com/{repo}/blob/{tag}/crates/koharu-runtime/README.md).\n"
           )
-          Path(os.environ["RUNNER_TEMP"], "arc-release-notes.md").write_text(notes)
+          notes = "\n\n".join(filter(None, (upstream_notes, arc_note)))
+          (release_dir / "arc-release-notes.md").write_text(notes, encoding="utf-8")
           manifest = {
               "version": version,
               "notes": notes,
@@ -265,15 +257,7 @@ jobs:
           Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
 
-      - uses: actions/upload-artifact@v7
-        if: github.event_name == 'workflow_dispatch' && !inputs.publish
-        with:
-          name: arc-updater-preview
-          path: ${{ runner.temp }}/installer
-          if-no-files-found: error
-
       - name: Publish the installer and update manifest together
-        if: github.event_name == 'schedule' || inputs.publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
