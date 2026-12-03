@@ -34,6 +34,31 @@ model never runs somewhere the user didn't expect. llama.cpp must list the GPU
 too, so a Vulkan loader without a Vulkan device doesn't count. libtorch has no
 Vulkan build, so on Vulkan its models run on the CPU.
 
+On Windows x64, a developer build can use LibTorch XPU for detection, OCR, and
+LaMa when there is one Intel GPU visible to both XPU and Vulkan. llama.cpp and
+stable-diffusion.cpp use their regular Vulkan packages. Set
+`KOHARU_XPU_RUNTIME` to the absolute path to a folder with the
+`torch==2.15.0+xpu` wheel's native DLLs and the Intel runtime DLLs installed
+with it. Put that folder on the launching process's `PATH` so oneAPI can find
+its dynamic dependencies. Koharu downloads its existing CPU shim, which
+links to `c10.dll` and `torch_cpu.dll` and dispatches through ATen.
+
+Run these PowerShell commands to prepare the local runtime with uv.
+
+```powershell
+$xpuVenv = Join-Path $env:LOCALAPPDATA 'koharu-xpu/venv'
+$xpuNative = Join-Path $env:LOCALAPPDATA 'koharu-xpu/2.15.0'
+uv venv --python 3.14 $xpuVenv
+uv pip install --python (Join-Path $xpuVenv 'Scripts/python.exe') --index https://download.pytorch.org/whl/xpu 'torch==2.15.0+xpu'
+New-Item -ItemType Directory -Path $xpuNative -Force | Out-Null
+Copy-Item (Join-Path $xpuVenv 'Library/bin/*.dll') $xpuNative
+Get-ChildItem (Join-Path $xpuVenv 'Lib/site-packages/torch/lib') -Filter '*.dll' |
+    Where-Object Name -In 'c10.dll','c10_xpu.dll','torch_cpu.dll','torch_xpu.dll','torch_global_deps.dll','torch.dll','uv.dll' |
+    Copy-Item -Destination $xpuNative
+$env:KOHARU_XPU_RUNTIME = $xpuNative
+$env:PATH = "$xpuNative;$env:PATH"
+```
+
 On CUDA, llama.cpp and stable-diffusion.cpp take turns, and on ROCm libtorch
 does too. llama.cpp captures what it runs there as a graph, and a call that
 waits for the whole GPU meanwhile is invalid and ends the capture too [CUDA

@@ -3,13 +3,36 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
 
 use super::{Host, LIBRARIES, Package, Release, preload};
 use crate::{Backend, Device};
 
-pub(super) struct Torch;
+pub(super) struct Torch {
+    xpu: Option<PathBuf>,
+}
+
+impl Torch {
+    pub(super) fn select(host: Host, gpu: &mut Device) -> Result<Self> {
+        let Some(path) = std::env::var_os("KOHARU_XPU_RUNTIME").map(PathBuf::from) else {
+            return Ok(Self { xpu: None });
+        };
+        ensure!(
+            host == Host::WindowsX64 && gpu.backend == Backend::Vulkan,
+            "KOHARU_XPU_RUNTIME requires a Windows x64 Vulkan device"
+        );
+        ensure!(
+            path.is_absolute(),
+            "KOHARU_XPU_RUNTIME must be an absolute path"
+        );
+        let folder = path
+            .canonicalize()
+            .with_context(|| format!("couldn't resolve XPU runtime at {}", path.display()))?;
+        gpu.backend = Backend::Xpu;
+        Ok(Self { xpu: Some(folder) })
+    }
+}
 
 /// libtorch at the release the shim was built against. It keeps the store
 /// folder of the releases that shipped both, so a start removes them.
@@ -88,6 +111,14 @@ fn libraries(backend: Backend) -> &'static [&'static str] {
             "libtorch_cpu.dylib",
             "libc10.dylib",
         ],
+        Backend::Xpu => &[
+            "c10.dll",
+            "c10_xpu.dll",
+            "torch_global_deps.dll",
+            "torch_cpu.dll",
+            "torch_xpu.dll",
+            "torch.dll",
+        ],
         // Its OpenMP runtime first.
         Backend::Cpu | Backend::Vulkan if cfg!(windows) => &[
             "libiomp5md.dll",
@@ -109,7 +140,7 @@ fn libraries(backend: Backend) -> &'static [&'static str] {
 /// The archive libtorch comes in for `backend`.
 fn variant(backend: Backend) -> Backend {
     match backend {
-        Backend::Vulkan => Backend::Cpu,
+        Backend::Vulkan | Backend::Xpu => Backend::Cpu,
         backend => backend,
     }
 }
@@ -119,17 +150,26 @@ impl Package for Torch {
     fn download(&self, host: Host, backend: Backend) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let libraries = libraries(backend);
-            LIBTORCH
-                .download(host, variant(backend), move |folder| {
-                    libraries
-                        .iter()
-                        .all(|library| folder.join(library).is_file())
-                        // Without its kernels, AOTriton fails every fused
-                        // attention as an invalid kernel image.
-                        && (!matches!(backend, Backend::Rocm { .. })
-                            || folder.join("aotriton.images").is_dir())
-                })
-                .await?;
+            if let Some(folder) = &self.xpu {
+                for library in libraries {
+                    ensure!(
+                        folder.join(library).is_file(),
+                        "XPU runtime is missing {library}"
+                    );
+                }
+            } else {
+                LIBTORCH
+                    .download(host, variant(backend), move |folder| {
+                        libraries
+                            .iter()
+                            .all(|library| folder.join(library).is_file())
+                            // Without its kernels, AOTriton fails every fused
+                            // attention as an invalid kernel image.
+                            && (!matches!(backend, Backend::Rocm { .. })
+                                || folder.join("aotriton.images").is_dir())
+                    })
+                    .await?;
+            }
             SHIM.download(host, variant(backend), |folder| {
                 folder.join(shim_library()).is_file()
             })
@@ -141,7 +181,10 @@ impl Package for Torch {
     /// finds libtorch's libraries already loaded, not beside it.
     fn load(&self, host: Host, gpu: &mut Device) -> Result<()> {
         let backend = gpu.backend;
-        let libtorch = LIBTORCH.folder(host, variant(backend));
+        let libtorch = self
+            .xpu
+            .clone()
+            .unwrap_or_else(|| LIBTORCH.folder(host, variant(backend)));
         let shim = SHIM.folder(host, variant(backend));
         for library in libraries(backend) {
             preload(&libtorch.join(library), false)?;
@@ -151,11 +194,25 @@ impl Package for Torch {
             &shim.join(shim_library()),
             &libtorch.join(libloading::library_filename("torch_cpu")),
         ])?;
+        if backend == Backend::Xpu {
+            let (mut device_type, mut count) = (0, 0);
+            let error = unsafe { koharu_torch_sys::aten_accelerator(&mut device_type, &mut count) };
+            ensure!(error == 0, "libtorch couldn't enumerate XPU devices");
+            ensure!(
+                device_type == unsafe { koharu_torch_sys::aoti_torch_device_type_xpu() }
+                    && count == 1,
+                "libtorch must see exactly one XPU device, found {count}"
+            );
+        }
         set_cudnn(backend)
     }
 
     fn versions(&self) -> Vec<PathBuf> {
-        vec![LIBTORCH.version(), SHIM.version()]
+        let mut versions = vec![SHIM.version()];
+        if self.xpu.is_none() {
+            versions.push(LIBTORCH.version());
+        }
+        versions
     }
 }
 

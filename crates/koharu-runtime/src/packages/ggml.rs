@@ -31,13 +31,20 @@ static DIFFUSION: Release = Release {
     files: LIBRARIES,
 };
 
+fn variant(backend: Backend) -> Backend {
+    match backend {
+        Backend::Xpu => Backend::Vulkan,
+        backend => backend,
+    }
+}
+
 impl Package for Llama {
     fn download(&self, host: Host, backend: Backend) -> BoxFuture<'_, Result<()>> {
-        Box::pin(LLAMA.download(host, backend, |_| true))
+        Box::pin(LLAMA.download(host, variant(backend), |_| true))
     }
 
     fn load(&self, host: Host, gpu: &mut Device) -> Result<()> {
-        let folder = LLAMA.folder(host, gpu.backend);
+        let folder = LLAMA.folder(host, variant(gpu.backend));
         let llama = folder.join(libloading::library_filename("llama"));
         let mtmd = folder.join(libloading::library_filename("mtmd"));
         let common = folder.join(libloading::library_filename("llama-common"));
@@ -52,12 +59,12 @@ impl Package for Llama {
 
 impl Package for Diffusion {
     fn download(&self, host: Host, backend: Backend) -> BoxFuture<'_, Result<()>> {
-        Box::pin(DIFFUSION.download(host, backend, |_| true))
+        Box::pin(DIFFUSION.download(host, variant(backend), |_| true))
     }
 
     fn load(&self, host: Host, gpu: &mut Device) -> Result<()> {
         let library = DIFFUSION
-            .folder(host, gpu.backend)
+            .folder(host, variant(gpu.backend))
             .join(libloading::library_filename("stable-diffusion"));
         koharu_diffusion_sys::load(&[&library])?;
         Ok(())
@@ -73,17 +80,32 @@ impl Package for Diffusion {
 /// addresses it by, so a Vulkan loader on disk without a Vulkan device
 /// doesn't count.
 fn listed(gpu: &mut Device) -> Result<()> {
-    let listed = unsafe {
+    let device = unsafe {
         (gpu.index < koharu_llama_sys::ggml_backend_dev_count())
-            .then(|| describe(koharu_llama_sys::ggml_backend_dev_get(gpu.index)))
-    };
-    match listed {
-        Some((name, description)) if name == gpu.name => {
-            gpu.description = description;
-            Ok(())
-        }
-        _ => anyhow::bail!("llama.cpp doesn't list {} at {}", gpu.name, gpu.index),
+            .then(|| koharu_llama_sys::ggml_backend_dev_get(gpu.index))
     }
+    .ok_or_else(|| anyhow::anyhow!("llama.cpp doesn't list {} at {}", gpu.name, gpu.index))?;
+    let (name, description) = unsafe { describe(device) };
+    anyhow::ensure!(
+        name == gpu.name,
+        "llama.cpp doesn't list {} at {}",
+        gpu.name,
+        gpu.index
+    );
+    if gpu.backend == Backend::Xpu {
+        // LibTorch's C API exposes its XPU count, but cannot match XPU and
+        // Vulkan adapter IDs. Require a single visible Intel GPU in both.
+        anyhow::ensure!(
+            description.starts_with("Intel")
+                && unsafe { koharu_llama_sys::ggml_backend_dev_by_name(c"Vulkan1".as_ptr()) }
+                    .is_null(),
+            "XPU requires a single Intel Vulkan GPU"
+        );
+        gpu.integrated = unsafe { koharu_llama_sys::ggml_backend_dev_type(device) }
+            == koharu_llama_sys::GGML_BACKEND_DEVICE_TYPE_IGPU;
+    }
+    gpu.description = description;
+    Ok(())
 }
 
 /// A listed device's name and description.

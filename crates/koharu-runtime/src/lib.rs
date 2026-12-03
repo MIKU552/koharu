@@ -55,7 +55,7 @@ pub async fn device() -> anyhow::Result<&'static Device> {
             let device = packages::start(&gpu)
                 .await
                 .with_context(|| format!("{} can't be used", gpu.description))?;
-            tracing::info!("models run on {}", device.description);
+            tracing::info!(backend = ?device.backend, "models run on {}", device.description);
             Ok(device)
         })
         .await

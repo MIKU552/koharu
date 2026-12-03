@@ -45,7 +45,7 @@ trait Package: Send + Sync {
 
 /// The packages a GPU with `backend` needs, in dependency order: CUDA or ROCm,
 /// libtorch, llama.cpp, then stable-diffusion.cpp.
-fn packages(backend: Backend) -> Vec<Box<dyn Package>> {
+fn packages(backend: Backend, torch: torch::Torch) -> Vec<Box<dyn Package>> {
     let mut packages: Vec<Box<dyn Package>> = Vec::new();
     match backend {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -57,7 +57,7 @@ fn packages(backend: Backend) -> Vec<Box<dyn Package>> {
         Backend::Rocm { target } => packages.push(Box::new(rocm::Rocm { target })),
         _ => {}
     }
-    packages.push(Box::new(torch::Torch));
+    packages.push(Box::new(torch));
     packages.push(Box::new(ggml::Llama));
     packages.push(Box::new(ggml::Diffusion));
     packages
@@ -69,11 +69,12 @@ fn packages(backend: Backend) -> Vec<Box<dyn Package>> {
 /// see it.
 pub(crate) async fn start(gpu: &Device) -> Result<Device> {
     let host = Host::current()?;
-    let packages = packages(gpu.backend);
+    let mut gpu = gpu.clone();
+    let torch = torch::Torch::select(host, &mut gpu)?;
+    let packages = packages(gpu.backend, torch);
     for package in &packages {
         package.download(host, gpu.backend).await?;
     }
-    let mut gpu = gpu.clone();
     for package in &packages {
         package.load(host, &mut gpu)?;
     }

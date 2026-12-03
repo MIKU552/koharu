@@ -17,6 +17,7 @@ pub(crate) fn device(device: &Device) -> (koharu_torch::Device, Kind) {
     match device.backend {
         // libtorch has no Vulkan build, so the runtime installs its CPU one.
         Backend::Cpu | Backend::Vulkan => (koharu_torch::Device::Cpu, Kind::Float),
+        Backend::Xpu => (koharu_torch::Device::Xpu(device.index), Kind::Float),
         // libtorch addresses HIP devices as CUDA ones.
         Backend::Cuda { compute_capability } => (
             koharu_torch::Device::Cuda(device.index),

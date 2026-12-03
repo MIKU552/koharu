@@ -4,7 +4,7 @@ use serde::Serialize;
 
 /// The API a device computes through, with what a model needs to know of it.
 /// As a `&'static str` it's the name Koharu's native builds give its variant:
-/// `cpu`, `cuda`, `hip`, `metal`, or `vulkan`.
+/// `cpu`, `cuda`, `hip`, `metal`, `vulkan`, or `xpu`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
 pub enum Backend {
@@ -20,6 +20,8 @@ pub enum Backend {
     },
     Metal,
     Vulkan,
+    /// LibTorch XPU and ggml Vulkan on the same Intel GPU.
+    Xpu,
 }
 
 /// The device models run on, as llama.cpp lists it. libtorch, which has no

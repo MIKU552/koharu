@@ -409,11 +409,11 @@ impl DinoAttention {
 }
 
 /// Upstream's `scaled_dot_product_attention`, a chunk of query rows at a time
-/// where libtorch has no fused kernel: on AMD GPUs that AOTriton doesn't cover,
-/// such as RDNA2's, or covers only experimentally, such as the RX 9060's
-/// (koharu-rs/koharu#1408). Its math fallback holds the whole score matrix:
-/// for the full-attention layers' 25,604 tokens, 6 × 25,604² scores, 7.9 GB
-/// in BF16 and again for their softmax, past a 16 GB GPU. Each query row's
+/// when libtorch materializes the full score matrix. This includes AMD GPUs
+/// that AOTriton doesn't cover or covers only experimentally
+/// (koharu-rs/koharu#1408) and LibTorch 2.15's XPU overrideable backend.
+/// The full-attention layers' 25,604 tokens need 6 × 25,604² scores, 7.9 GB
+/// in BF16 and again for their softmax. Each query row's
 /// softmax is its own, so the chunks give the single call's result. A fused
 /// kernel takes the whole call, as upstream's does: it holds no score matrix,
 /// and it rounds differently by chunk, enough to move this model's scores.
@@ -426,12 +426,15 @@ fn attention(query: &Tensor, key: &Tensor, value: &Tensor) -> koharu_torch::Resu
         Tensor::scaled_dot_product_attention(query, key, value, None, 0.0, false, None, false)
     };
     let rows = query.size()[2];
-    // libtorch registers its kernel choice for CUDA devices, which HIP ones
-    // are to it, and not for MPS.
-    let math = matches!(query.device(), Device::Cuda(_))
-        && Tensor::internal_fused_sdp_choice(query, key, value, None, 0.0, false, None, false)?
-            == MATH;
-    if !math || rows <= ROWS {
+    let chunk = match query.device() {
+        Device::Cuda(_) => {
+            Tensor::internal_fused_sdp_choice(query, key, value, None, 0.0, false, None, false)?
+                == MATH
+        }
+        Device::Xpu(_) => true,
+        Device::Cpu | Device::Mps => false,
+    };
+    if !chunk || rows <= ROWS {
         return attend(query);
     }
     let chunks = (0..rows)

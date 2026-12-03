@@ -46,7 +46,7 @@ impl Turn {
         let turns = DEVICE.get().is_some_and(|device| match device.backend {
             Backend::Cuda { .. } => library == Library::Ggml,
             Backend::Rocm { .. } => true,
-            Backend::Cpu | Backend::Metal | Backend::Vulkan => false,
+            Backend::Cpu | Backend::Metal | Backend::Vulkan | Backend::Xpu => false,
         });
         Self {
             device: turns.then(|| TAKEN.lock()),

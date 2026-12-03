@@ -50,7 +50,7 @@ fn rank(device: &Device, memory: u64) -> (u8, Reverse<u64>, Reverse<u32>, usize)
         (Backend::Rocm { .. }, false) => (1, 0),
         (Backend::Cuda { compute_capability }, true) => (2, compute_capability),
         (Backend::Rocm { .. }, true) => (3, 0),
-        (Backend::Vulkan | Backend::Cpu, _) => (4, 0),
+        (Backend::Cpu | Backend::Vulkan | Backend::Xpu, _) => (4, 0),
     };
     (
         rank,

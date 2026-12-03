@@ -13,6 +13,7 @@ use crate::{Error, Result};
 /// libtorch reports its GPUs as CUDA ones.
 const CPU: i32 = 0;
 const CUDA: i32 = 1;
+const XPU: i32 = 12;
 const MPS: i32 = 13;
 
 /// A torch device.
@@ -22,6 +23,8 @@ pub enum Device {
     Cpu,
     /// The main GPU device.
     Cuda(usize),
+    /// An Intel GPU addressed through XPU.
+    Xpu(usize),
     /// The main MPS device.
     Mps,
 }
@@ -138,6 +141,7 @@ impl Device {
         match self {
             Device::Cpu => (CPU, -1),
             Device::Cuda(index) => (CUDA, index as i32),
+            Device::Xpu(index) => (XPU, index as i32),
             Device::Mps => (MPS, -1),
         }
     }
@@ -146,6 +150,7 @@ impl Device {
         match device_type {
             CPU => Ok(Device::Cpu),
             CUDA => Ok(Device::Cuda(usize::try_from(index).unwrap_or(0))),
+            XPU => Ok(Device::Xpu(usize::try_from(index).unwrap_or(0))),
             MPS => Ok(Device::Mps),
             _ => Err(Error::Convert(format!(
                 "unsupported device type {device_type}"
@@ -163,9 +168,6 @@ impl Device {
     }
 
     pub fn is_cuda(self) -> bool {
-        match self {
-            Device::Cuda(_) => true,
-            Device::Cpu | Device::Mps => false,
-        }
+        matches!(self, Device::Cuda(_))
     }
 }

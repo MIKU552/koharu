@@ -1,0 +1,297 @@
+name: Arc Windows release
+
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the Windows installer to GitHub Releases
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arc-windows-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: koharu-rs/koharu
+  ARC_REVISION: '1'
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'MIKU552/koharu' &&
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name != 'schedule' || vars.ARC_AUTO_RELEASE == 'true')
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.source.outputs.needed }}
+      tag: ${{ steps.source.outputs.tag }}
+      upstream_tag: ${{ steps.source.outputs.upstream_tag }}
+      upstream_commit: ${{ steps.source.outputs.upstream_commit }}
+      llvm: ${{ steps.source.outputs.llvm }}
+      updater_public_key: ${{ steps.source.outputs.updater_public_key }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Apply the fork changes to the latest upstream release
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+          ARC_UPDATER_PUBLIC_KEY: ${{ vars.ARC_UPDATER_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          upstream_tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          [[ "$upstream_tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$ARC_REVISION" =~ ^[1-9][0-9]*$ ]]
+          tag="${upstream_tag}-arc.$ARC_REVISION"
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft == false) | .tag_name')
+          if [[ "$PUBLISH" == true && $'\n'"$published"$'\n' == *$'\n'"$tag"$'\n'* ]]; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$ARC_UPDATER_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]+={0,2}$ ]]; then
+            echo 'Set ARC_UPDATER_PUBLIC_KEY to the Tauri updater public key.' >&2
+            exit 1
+          fi
+
+          git fetch --no-tags "https://github.com/$UPSTREAM.git" \
+            refs/heads/main:refs/remotes/koharu-upstream/main \
+            "refs/tags/$upstream_tag:refs/tags/koharu-upstream/$upstream_tag"
+          upstream_commit=$(git rev-parse "refs/tags/koharu-upstream/$upstream_tag^{commit}")
+          fork_base=$(git merge-base "$GITHUB_SHA" refs/remotes/koharu-upstream/main)
+          git diff --binary --full-index "$fork_base" "$GITHUB_SHA" -- . \
+            ':(exclude).github/workflows' > "$RUNNER_TEMP/arc.patch"
+          test -s "$RUNNER_TEMP/arc.patch"
+
+          git switch --detach "$upstream_commit"
+          llvm=$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          release = Path(".github/workflows/release.yml").read_text()
+          match = re.search(r"- name: Install LLVM\b(?:(?!\n      - ).)*?version: ['\"]?(\d+\.\d+\.\d+)", release, re.S)
+          if match is None:
+              raise SystemExit("Could not find the Windows LLVM version in the upstream workflow")
+          print(match.group(1))
+          PY
+          )
+          git apply --index --3way "$RUNNER_TEMP/arc.patch"
+          # Release tags keep the fork's reviewed workflows, as required by GITHUB_TOKEN.
+          git restore --source="$GITHUB_SHA" --staged --worktree -- .github/workflows
+          ARC_VERSION="${tag#v}" python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          config = {
+              "identifier": "io.github.miku552.koharu.arc",
+              "productName": "Koharu Arc",
+              "version": os.environ["ARC_VERSION"],
+              # The release job signs the finished installer outside the upstream build.
+              "bundle": {"publisher": "MIKU552", "createUpdaterArtifacts": False},
+              "plugins": {"updater": {
+                  "pubkey": os.environ["ARC_UPDATER_PUBLIC_KEY"],
+                  "endpoints": [f"https://github.com/{repo}/releases/latest/download/latest.json"],
+                  "requireSignedVersion": True,
+                  "allowDowngrades": False,
+              }},
+          }
+          Path("crates/koharu/tauri.arc.conf.json").write_text(json.dumps(config, indent=2) + "\n")
+          PY
+          git add crates/koharu/tauri.arc.conf.json
+
+          timestamp=$(git show -s --format=%cI "$upstream_commit")
+          snapshot=$(GIT_AUTHOR_DATE="$timestamp" GIT_COMMITTER_DATE="$timestamp" \
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit-tree "$(git write-tree)" -p "$GITHUB_SHA" \
+                -m "Build Koharu Arc $upstream_tag" -m "Upstream commit: $upstream_commit")
+          git update-ref refs/heads/arc-build-source "$snapshot"
+          git bundle create "$RUNNER_TEMP/arc-build.bundle" arc-build-source "^$GITHUB_SHA"
+
+          {
+            echo "needed=true"
+            echo "tag=$tag"
+            echo "upstream_tag=$upstream_tag"
+            echo "upstream_commit=$upstream_commit"
+            echo "llvm=$llvm"
+            echo "updater_public_key=$ARC_UPDATER_PUBLIC_KEY"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.source.outputs.needed == 'true'
+        with:
+          name: arc-build-source
+          path: ${{ runner.temp }}/arc-build.bundle
+          if-no-files-found: error
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.needed == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: arc-build-source
+          path: ${{ runner.temp }}
+      - name: Check out the release snapshot
+        shell: bash
+        run: |
+          git fetch "$RUNNER_TEMP/arc-build.bundle" arc-build-source
+          git switch --detach FETCH_HEAD
+      - uses: oven-sh/setup-bun@v2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: koharu-arc-windows
+      - name: Install LLVM
+        uses: momo5502/install-llvm-action@7372aab026498959cff47c82953ba378477d4b00
+        with:
+          version: ${{ needs.prepare.outputs.llvm }}
+      - run: bun install --frozen-lockfile
+      - run: bun run tauri build --bundles nsis --config crates/koharu/tauri.arc.conf.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arc-windows-installer
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      UPSTREAM_TAG: ${{ needs.prepare.outputs.upstream_tag }}
+      UPSTREAM_COMMIT: ${{ needs.prepare.outputs.upstream_commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: arc-build-source
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: arc-windows-installer
+          path: ${{ runner.temp }}/installer
+      - name: Sign the installer for the Arc updater
+        shell: bash
+        working-directory: ${{ runner.temp }}/installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Set the Arc updater signing secret}"
+          shopt -s nullglob
+          installers=(*-setup.exe)
+          test "${#installers[@]}" -eq 1
+          mv -- "${installers[0]}" Koharu-Arc-Setup.exe
+          npx --yes --package @tauri-apps/cli@3.0.0-alpha.6 -- tauri signer sign \
+            --app-version "${RELEASE_TAG#v}" Koharu-Arc-Setup.exe
+
+      - name: Install minisign
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
+      - name: Generate the verified update manifest
+        shell: bash
+        working-directory: ${{ runner.temp }}/installer
+        env:
+          ARC_UPDATER_PUBLIC_KEY: ${{ needs.prepare.outputs.updater_public_key }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          installer = Path("Koharu-Arc-Setup.exe")
+          signature = installer.with_suffix(".exe.sig").read_text().strip()
+          decoded_signature = base64.b64decode(signature, validate=True)
+          public_key = base64.b64decode(os.environ["ARC_UPDATER_PUBLIC_KEY"], validate=True)
+          minisign_signature = Path(os.environ["RUNNER_TEMP"]) / "arc-updater.minisig"
+          minisign_signature.write_bytes(decoded_signature)
+          subprocess.run([
+              "minisign", "-Vm", str(installer), "-x", str(minisign_signature),
+              "-P", public_key.decode().splitlines()[1],
+          ], check=True)
+
+          version = os.environ["RELEASE_TAG"].removeprefix("v")
+          comment = decoded_signature.decode().splitlines()[2].split("\t")
+          if f"version:{version}" not in comment:
+              raise SystemExit("Signature version does not match the release")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["RELEASE_TAG"]
+          upstream = os.environ["UPSTREAM"]
+          upstream_tag = os.environ["UPSTREAM_TAG"]
+          commit = os.environ["UPSTREAM_COMMIT"]
+          notes = (
+              f"[Upstream release {upstream_tag}](https://github.com/{upstream}/releases/tag/{upstream_tag})\n\n"
+              f"Upstream commit `{commit}`\n\n"
+              "Windows x64 installer. Arc acceleration uses the [local XPU runtime setup]"
+              f"(https://github.com/{repo}/blob/{tag}/crates/koharu-runtime/README.md).\n"
+          )
+          Path(os.environ["RUNNER_TEMP"], "arc-release-notes.md").write_text(notes)
+          manifest = {
+              "version": version,
+              "notes": notes,
+              "platforms": {"windows-x86_64": {
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{installer.name}",
+                  "signature": signature,
+              }},
+          }
+          Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish
+        with:
+          name: arc-updater-preview
+          path: ${{ runner.temp }}/installer
+          if-no-files-found: error
+
+      - name: Publish the installer and update manifest together
+        if: github.event_name == 'schedule' || inputs.publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch "$RUNNER_TEMP/arc-build.bundle" arc-build-source
+          snapshot=$(git rev-parse FETCH_HEAD)
+          # A retry can reuse the same tag after a failed asset upload.
+          gh auth setup-git --hostname github.com
+          git push origin "$snapshot:refs/tags/$RELEASE_TAG"
+          if ! draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft); then
+            gh release create "$RELEASE_TAG" --draft --verify-tag \
+              --title "Koharu Arc ${RELEASE_TAG#v}" --notes-file "$RUNNER_TEMP/arc-release-notes.md"
+          elif [[ "$draft" != true ]]; then
+            echo "Release $RELEASE_TAG is already published."
+            exit 0
+          fi
+
+          gh release upload "$RELEASE_TAG" --clobber \
+            "$RUNNER_TEMP"/installer/{Koharu-Arc-Setup.exe,Koharu-Arc-Setup.exe.sig,latest.json}
+          gh release edit "$RELEASE_TAG" --draft=false --latest
